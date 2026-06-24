@@ -1,0 +1,84 @@
+name: "Identity: production gray release gate"
+
+on:
+  workflow_dispatch:
+    inputs:
+      identity_image_tag:
+        description: "identity-service image tag or digest to validate"
+        required: true
+        default: "publish"
+      backend_image_tag:
+        description: "backend api image tag or digest to validate"
+        required: true
+        default: "publish"
+      target:
+        description: "Target environment label"
+        required: true
+        default: "production-gray"
+
+concurrency:
+  group: identity-prod-gray-release-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-gate:
+    name: Validate release gate
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    env:
+      IDENTITY_SERVICE_IMAGE: hkccr.ccs.tencentyun.com/gdgeek/identity-service:${{ inputs.identity_image_tag }}
+      BACKEND_API_IMAGE: hkccr.ccs.tencentyun.com/gdgeek/api:${{ inputs.backend_image_tag }}
+      IDENTITY_MYSQL_ROOT_PASSWORD: placeholder-root-password
+      KEYCLOAK_DB_PASSWORD: placeholder-keycloak-password
+      KEYCLOAK_ADMIN: placeholder-admin
+      KEYCLOAK_ADMIN_PASSWORD: placeholder-admin-password
+      LEGACY_DB_HOST: placeholder-legacy-db
+      LEGACY_DB_NAME: placeholder-legacy-db-name
+      LEGACY_DB_USER: placeholder-legacy-user
+      LEGACY_DB_PASSWORD: placeholder-legacy-password
+      IDENTITY_DB_PASSWORD: placeholder-identity-password
+      IDENTITY_INTERNAL_API_TOKEN: placeholder-internal-token
+      IDENTITY_LOGIN_AUDIT_HASH_SALT: placeholder-hash-salt
+      IDENTITY_TRAEFIK_RULE: "(Host(`identity.example.com`) && (Path(`/health`) || Path(`/jwks.json`) || Path(`/userinfo`)))"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Reject develop images
+        run: |
+          if [ "${{ inputs.identity_image_tag }}" = "develop" ] || [ "${{ inputs.backend_image_tag }}" = "develop" ]; then
+            echo "Production gray release must not use develop images."
+            exit 1
+          fi
+
+      - name: Validate compose syntax
+        run: docker compose -f driver/docker-compose.identity.prod-gray.example.yml config --quiet
+
+      - name: Check forbidden template content
+        run: |
+          if grep -R --line-number -E 'start-dev|identity-service:develop|api:develop|xrugc_.*20260606|c2e825' driver/docker-compose.identity.prod-gray.example.yml; then
+            echo "Forbidden dev image, dev command, or literal secret-like value found."
+            exit 1
+          fi
+
+      - name: Summarize manual deployment gate
+        run: |
+          {
+            echo "## Identity production gray release gate"
+            echo
+            echo "- Target: ${{ inputs.target }}"
+            echo "- identity-service image: $IDENTITY_SERVICE_IMAGE"
+            echo "- backend image: $BACKEND_API_IMAGE"
+            echo "- Compose template: driver/docker-compose.identity.prod-gray.example.yml"
+            echo
+            echo "This workflow validates release inputs and templates only."
+            echo "It does not call Portainer and does not modify production."
+            echo
+            echo "Next manual gates:"
+            echo "1. Confirm all related CI runs are green."
+            echo "2. Rotate production secrets if they appeared in chat, screenshots, logs, or temporary compose snippets."
+            echo "3. Apply Portainer Stack changes with IDENTITY_LOGIN_AUDIT_ENABLED=false first."
+            echo "4. Verify health, legacy login, and public /internal/* isolation."
+            echo "5. Enable the documented gray scope only after explicit approval."
+          } >> "$GITHUB_STEP_SUMMARY"

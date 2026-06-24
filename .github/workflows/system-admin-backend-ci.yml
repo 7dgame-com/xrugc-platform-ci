@@ -1,0 +1,54 @@
+name: "CI: system-admin-backend"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.ref_name == 'main' || github.ref_name == 'master') && 'main' || github.ref_name == 'develop' && 'develop' || github.ref_name == 'publish' && 'publish' || github.ref }}
+  cancel-in-progress: true
+
+on:
+  push:
+    branches: [main, master, develop, publish]
+    paths:
+      - "plugins/system-admin/backend/**"
+      - ".github/workflows/system-admin-backend-ci.yml"
+      - ".github/workflows/system-admin-backend-test.yml"
+      - ".github/workflows/system-admin-backend-build.yml"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - "plugins/system-admin/backend/**"
+      - ".github/workflows/system-admin-backend-ci.yml"
+      - ".github/workflows/system-admin-backend-test.yml"
+      - ".github/workflows/system-admin-backend-build.yml"
+  workflow_dispatch:
+
+jobs:
+  changes:
+    name: Detect build-relevant changes
+    runs-on: ubuntu-latest
+    outputs:
+      build_relevant: ${{ steps.filter.outputs.build_relevant }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Filter changed paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            build_relevant:
+              - 'plugins/system-admin/backend/**'
+
+  test:
+    name: Test
+    needs: changes
+    uses: ./.github/workflows/system-admin-backend-test.yml
+
+  build:
+    name: Build
+    needs: [changes, test]
+    if: github.event_name == 'push' && needs.changes.outputs.build_relevant == 'true'
+    uses: ./.github/workflows/system-admin-backend-build.yml
+    secrets:
+      TENCENT_REGISTRY_USER: ${{ secrets.TENCENT_REGISTRY_USER }}
+      TENCENT_REGISTRY_PASSWORD: ${{ secrets.TENCENT_REGISTRY_PASSWORD }}

@@ -1,0 +1,270 @@
+name: "CI: full-platform"
+
+on:
+  push:
+    branches: [develop, main, publish]
+  pull_request:
+    branches: [develop, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  main-frontend:
+    name: Main Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Checkout web submodule
+        working-directory: .
+        env:
+          CI_SUBMODULE_TOKEN: ${{ secrets.CI_SUBMODULE_TOKEN || github.token }}
+        run: |
+          git config --global url."https://x-access-token:${CI_SUBMODULE_TOKEN}@github.com/".insteadOf "git@github.com:"
+          git config --global url."https://x-access-token:${CI_SUBMODULE_TOKEN}@github.com/".insteadOf "ssh://git@ssh.github.com:443/"
+          git submodule update --init --recursive web
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Test
+        timeout-minutes: 12
+        run: pnpm run test:run
+
+  main-backend:
+    name: Main Backend
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: yii2_advanced_test
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot --silent"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    env:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_DB: yii2_advanced_test
+      MYSQL_USERNAME: root
+      MYSQL_PASSWORD: root
+      REDIS_HOST: 127.0.0.1
+    defaults:
+      run:
+        working-directory: server/advanced
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Checkout server submodule
+        working-directory: .
+        env:
+          CI_SUBMODULE_TOKEN: ${{ secrets.CI_SUBMODULE_TOKEN || github.token }}
+        run: |
+          git config --global url."https://x-access-token:${CI_SUBMODULE_TOKEN}@github.com/".insteadOf "git@github.com:"
+          git config --global url."https://x-access-token:${CI_SUBMODULE_TOKEN}@github.com/".insteadOf "ssh://git@ssh.github.com:443/"
+          git submodule update --init --recursive server
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Prepare database
+        run: |
+          php <<'PHP'
+          <?php
+          require __DIR__ . '/test_bootstrap.php';
+
+          Yii::$app->controllerMap['migrate-rbac'] = [
+              'class' => yii\console\controllers\MigrateController::class,
+              'migrationPath' => '@yii/rbac/migrations',
+              'migrationTable' => '{{%migration_rbac}}',
+              'interactive' => false,
+          ];
+          Yii::$app->controllerMap['migrate'] = [
+              'class' => yii\console\controllers\MigrateController::class,
+              'migrationPath' => '@console/migrations',
+              'interactive' => false,
+          ];
+
+          $exitCode = Yii::$app->runAction('migrate-rbac/up');
+          if ($exitCode !== 0) {
+              exit($exitCode);
+          }
+
+          exit(Yii::$app->runAction('migrate/up'));
+          PHP
+
+      - name: Test
+        timeout-minutes: 12
+        run: ./vendor/bin/phpunit
+
+  node-packages:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Homepage
+            path: homepage
+            submodule: homepage
+            install: pnpm install --frozen-lockfile
+            command: |
+              node ../scripts/generate-devlog.mjs
+              pnpm run build
+              pnpm test
+
+          - name: Plugin Template Frontend
+            path: plugins/plugin-template-frontend-only
+            submodule: ""
+            install: pnpm install --frozen-lockfile
+            command: |
+              pnpm run build
+              pnpm test
+
+          - name: APK Rebuilder
+            path: plugins/apk-rebuilder
+            submodule: plugins/apk-rebuilder
+            install: npm ci
+            command: |
+              npm run type-check
+              npm run build
+              npm test
+
+          - name: Editor
+            path: plugins/editor.7dgame.com
+            submodule: plugins/editor.7dgame.com
+            install: npm ci
+            command: |
+              npm run typecheck
+              npm run build
+
+          - name: 3D Model Optimizer
+            path: plugins/3d-model-optimizer
+            submodule: plugins/3d-model-optimizer
+            install: npm ci
+            command: |
+              npm run build
+              npm test
+
+          - name: AI 3D Generator Frontend
+            path: plugins/ai-3d-generator-v3/frontend
+            submodule: plugins/ai-3d-generator-v3
+            install: npm ci
+            command: |
+              npm run build
+              npm test
+
+          - name: AI 3D Generator Backend
+            path: plugins/ai-3d-generator-v3/backend
+            submodule: plugins/ai-3d-generator-v3
+            install: npm ci
+            command: |
+              npm run typecheck
+              npm test
+              npm run build
+
+          - name: System Admin Frontend
+            path: plugins/system-admin
+            submodule: plugins/system-admin
+            install: npm ci
+            command: |
+              npm run build
+              npm test
+
+          - name: System Admin Backend
+            path: plugins/system-admin/backend
+            submodule: plugins/system-admin
+            install: npm ci
+            command: |
+              npm run typecheck
+              npm test
+              npm run build
+
+          - name: User Management
+            path: plugins/user-management
+            submodule: plugins/user-management
+            install: npm ci
+            command: |
+              npm run build
+              npm test
+
+          - name: Blockly
+            path: plugins/blockly.7dgame.com
+            submodule: plugins/blockly.7dgame.com
+            install: pnpm install --frozen-lockfile
+            command: |
+              pnpm run type-check
+              pnpm run build
+              pnpm run test:run
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Checkout package submodule
+        if: ${{ matrix.submodule != '' }}
+        env:
+          CI_SUBMODULE_TOKEN: ${{ secrets.CI_SUBMODULE_TOKEN || github.token }}
+        run: |
+          git config --global url."https://x-access-token:${CI_SUBMODULE_TOKEN}@github.com/".insteadOf "git@github.com:"
+          git config --global url."https://x-access-token:${CI_SUBMODULE_TOKEN}@github.com/".insteadOf "ssh://git@ssh.github.com:443/"
+          git submodule update --init --recursive "${{ matrix.submodule }}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        working-directory: ${{ matrix.path }}
+        run: ${{ matrix.install }}
+
+      - name: Run checks
+        working-directory: ${{ matrix.path }}
+        timeout-minutes: 12
+        run: ${{ matrix.command }}
